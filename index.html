@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tablero de Servidores — Inside Informática</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; padding: 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
+    h1 { font-size: 22px; color: #f8fafc; }
+    #last-update { font-size: 12px; color: #64748b; }
+    #global-status { padding: 12px 20px; border-radius: 8px; margin-bottom: 24px; font-weight: bold; font-size: 15px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+    .card { background: #1e293b; border-radius: 10px; padding: 20px; border: 1px solid #334155; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    .card-title { font-size: 15px; font-weight: bold; color: #f1f5f9; }
+    .badge { font-size: 11px; padding: 3px 10px; border-radius: 12px; color: white; font-weight: bold; }
+    .metric-row { display: grid; grid-template-columns: 70px 1fr 36px; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .metric-label { font-size: 12px; color: #94a3b8; }
+    .bar-bg { background: #334155; border-radius: 4px; height: 14px; }
+    .bar-fill { height: 14px; border-radius: 4px; transition: width 0.4s; }
+    .metric-val { font-size: 11px; color: #cbd5e1; text-align: right; }
+    .info-row { display: flex; justify-content: space-between; font-size: 12px; color: #64748b; margin-top: 12px; padding-top: 12px; border-top: 1px solid #334155; }
+    .offline { opacity: 0.5; border-color: #475569; }
+    #empty { text-align: center; color: #475569; margin-top: 80px; font-size: 15px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🖥️ Tablero de Servidores — Inside Informática</h1>
+    <span id="last-update">Actualizando...</span>
+  </header>
+  <div id="global-status"></div>
+  <div class="grid" id="grid"></div>
+  <div id="empty" style="display:none">Sin servidores reportando aún.</div>
+
+  <script>
+    const STATUS_URL = '/api/status';
+    const OFFLINE_MIN = 60; // minutos sin reporte = offline
+
+    function barColor(pct, warn=70, crit=90) {
+      if (pct >= crit) return '#ef4444';
+      if (pct >= warn) return '#f59e0b';
+      return '#22c55e';
+    }
+
+    function badgeColor(estado) {
+      return { OK: '#22c55e', ADVERTENCIA: '#f59e0b', CRITICO: '#ef4444' }[estado] || '#64748b';
+    }
+
+    function bar(pct, warn, crit) {
+      const color = barColor(pct, warn, crit);
+      return `<div class="bar-bg"><div class="bar-fill" style="width:${Math.min(pct,100)}%;background:${color}"></div></div>`;
+    }
+
+    function minutesAgo(iso) {
+      return Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+    }
+
+    function renderCard(s) {
+      const ago     = minutesAgo(s.lastSeen);
+      const offline = ago > OFFLINE_MIN;
+      const cpu     = Math.round(s.cpuPct || 0);
+      const ram     = s.ram?.usedPct || 0;
+      const disk    = Math.max(...(s.disks || []).map(d => d.UsedPct || 0), 0);
+      const estado  = offline ? 'OFFLINE' : (s.estado || 'OK');
+      const bc      = offline ? '#475569' : badgeColor(estado);
+      const stopped = (s.stoppedServices || []).filter(Boolean);
+
+      return `
+      <div class="card ${offline ? 'offline' : ''}">
+        <div class="card-header">
+          <span class="card-title">${s.server}</span>
+          <span class="badge" style="background:${bc}">${estado}</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-label">CPU</span>
+          ${bar(cpu, 70, 85)}
+          <span class="metric-val">${cpu}%</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-label">RAM</span>
+          ${bar(ram, 70, 90)}
+          <span class="metric-val">${ram}%</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-label">Disco</span>
+          ${bar(disk, 75, 90)}
+          <span class="metric-val">${disk}%</span>
+        </div>
+        ${stopped.length ? `<div style="font-size:11px;color:#f59e0b;margin-top:8px">⚠️ Servicios detenidos: ${stopped.join(', ')}</div>` : ''}
+        <div class="info-row">
+          <span>Uptime: ${s.uptimeHours || '?'}h</span>
+          <span>${offline ? `⚠️ Sin reporte hace ${ago}m` : `Actualizado hace ${ago}m`}</span>
+        </div>
+      </div>`;
+    }
+
+    async function refresh() {
+      try {
+        const res  = await fetch(STATUS_URL);
+        const data = await res.json();
+        const servers = data.servers || [];
+        const grid    = document.getElementById('grid');
+        const empty   = document.getElementById('empty');
+        const gs      = document.getElementById('global-status');
+
+        if (!servers.length) {
+          grid.innerHTML = '';
+          empty.style.display = 'block';
+          gs.style.display = 'none';
+          return;
+        }
+
+        empty.style.display = 'none';
+        grid.innerHTML = servers.map(renderCard).join('');
+
+        const hasCrit = servers.some(s => s.estado === 'CRITICO' || minutesAgo(s.lastSeen) > OFFLINE_MIN);
+        const hasWarn = servers.some(s => s.estado === 'ADVERTENCIA');
+        const global  = hasCrit ? 'CRITICO' : hasWarn ? 'ADVERTENCIA' : 'OK';
+        const gc      = badgeColor(global);
+        gs.style.background = gc;
+        gs.style.color = 'white';
+        gs.textContent = `Estado global: ${global} — ${servers.length} servidor(es) monitoreado(s)`;
+
+        document.getElementById('last-update').textContent =
+          'Última actualización: ' + new Date().toLocaleTimeString('es-AR');
+      } catch(e) {
+        console.error(e);
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 30000); // actualiza cada 30 segundos
+  </script>
+</body>
+</html>
